@@ -1,18 +1,20 @@
 #pragma once
-#include <string>
-#include <vector>
+
 #include "chunk.h"
 #include "config.h"
-class DocumentProcessor
-{
+#include <string>
+#include <vector>
+
+class DocumentProcessor {
 public:
-    explicit DocumentProcessor(const AppConfig& config);
-    std::vector<Chunk> processNovel(const std::string& filepath);
+    explicit DocumentProcessor(const AppConfig &cfg);
+    std::vector<Chunk> processNovel(const std::string &path);
+
 private:
-    AppConfig config_;
-    bool isChapterTitle(const std::string& line) const;
-    std::string normalizeLine(const std::string& line) const;
-    size_t findSentenceBoundary(const std::string& text,size_t target) const;
-    size_t nextUtf8Boundary(const std::string& text,size_t pos) const;
-    size_t prevUtf8Boundary(const std::string& text,size_t pos) const;
+    int sz_, ov_;
+    uint64_t nid_ = 0;
+    static size_t nextUtf8(const std::string &t, size_t p);
+    static size_t prevUtf8(const std::string &t, size_t p);
+    static size_t sentEnd(const std::string &t, size_t a, size_t b);
+    std::vector<Chunk> cut(const std::string &t, const std::string &meta);
 };

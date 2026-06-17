@@ -1,21 +1,26 @@
 #pragma once
-#include <vector>
-#include <string>
-#include "chunk.h"
 
-class VectorDatabase
-{
+#include "chunk.h"
+#include <string>
+#include <vector>
+
+struct RankHit {
+    float score;
+    Chunk chunk;
+};
+
+class VectorDatabase {
 public:
-    void addChunk(const Chunk& chunk);
-    std::vector<Chunk> search(const std::vector<float>& query_embedding, size_t top_k) const;
-    void saveToDisk(const std::string& filename) const;
-    bool loadFromDisk(const std::string& filename);
+    void insert(const Chunk &c);
+    void insert(const std::vector<Chunk> &list);
+    std::vector<RankHit> search(const std::vector<float> &q, int k, float min_score) const;
+    bool saveToDisk(const std::string &path) const;
+    bool loadFromDisk(const std::string &path);
+    size_t size() const { return data_.size(); }
 
 private:
-    std::vector<Chunk> chunks_;
-    float cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b) const;
-    
-    // 文件格式常量
-    static constexpr uint32_t MAGIC_NUMBER = 0x4D524147;  // "MRAG"
-    static constexpr uint32_t VERSION = 1;
+    static constexpr uint32_t MAGIC = 0x4D524147;
+    static constexpr uint32_t VER = 1;
+    std::vector<Chunk> data_;
+    static float cosSim(const std::vector<float> &a, const std::vector<float> &b);
 };

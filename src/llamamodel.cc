@@ -1,41 +1,46 @@
 #include "llamamodel.h"
-#include <cstring>
-#include <iostream>
-//函数零：构造函数
-LlamaModelBase::LlamaModelBase(const std::string& model_path,int n_ctx,int n_threads): model_(nullptr), ctx_(nullptr),n_ctx_(n_ctx), n_threads_(n_threads)
-{
-    // 使用推荐的默认参数加载模型
-    auto model_params = llama_model_default_params();
+#include <fstream>
+#include <stdexcept>
 
-    model_ = llama_model_load_from_file(model_path.c_str(), model_params);
-    if(!model_) throw std::runtime_error("加载模型失败: " + model_path);
-
-    // 使用推荐的上下文默认参数创建上下文
-    auto ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = static_cast<uint32_t>(n_ctx_);
-    ctx_params.n_threads = static_cast<int32_t>(n_threads_);
-    ctx_params.embeddings = true;
-    ctx_params.pooling_type = LLAMA_POOLING_TYPE_NONE;
-
-    ctx_ = llama_init_from_model(model_, ctx_params);
-    if(!ctx_) throw std::runtime_error("创建上下文失败");
+// 加载模型
+LlamaModelBase::LlamaModelBase(const AppConfig &cfg, ModelMode mode, const std::string &path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("模型不存在:" + path);
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = cfg.n_gpu;
+    mdl_ = llama_model_load_from_file(path.c_str(), mp);
+    if (!mdl_) throw std::runtime_error("加载失败:" + path);
+    llama_context_params cp = llama_context_default_params();
+    if (mode == ModelMode::Emb) {
+        cp.n_ctx = (uint32_t)cfg.emb_ctx;
+        cp.n_batch = (uint32_t)cfg.emb_batch;
+        cp.n_ubatch = (uint32_t)cfg.emb_ubatch;
+        cp.embeddings = true;
+        cp.pooling_type = LLAMA_POOLING_TYPE_MEAN;
+    } else {
+        cp.n_ctx = (uint32_t)cfg.gen_ctx;
+        cp.n_batch = (uint32_t)cfg.gen_batch;
+        cp.n_ubatch = (uint32_t)cfg.gen_ubatch;
+        cp.embeddings = false;
+        cp.pooling_type = LLAMA_POOLING_TYPE_NONE;
+    }
+    ctx_ = llama_init_from_model(mdl_, cp);
+    if (!ctx_) { llama_model_free(mdl_); mdl_ = nullptr; throw std::runtime_error("建ctx失败:" + path); }
+    voc_ = llama_model_get_vocab(mdl_);
 }
-//函数一：析构函数
-LlamaModelBase::~LlamaModelBase()
-{
-    if(ctx_) { llama_free(ctx_); ctx_ = nullptr; }
-    if(model_) { llama_model_free(model_); model_ = nullptr; }
+
+// 释放资源
+LlamaModelBase::~LlamaModelBase() {
+    if (ctx_) { llama_free(ctx_); ctx_ = nullptr; }
+    if (mdl_) { llama_model_free(mdl_); mdl_ = nullptr; }
 }
-//函数二：分词函数
-std::vector<llama_token> LlamaModelBase::tokenize(const std::string& text, bool add_bos)
-{
-    const llama_vocab * vocab = llama_model_get_vocab(model_);
-    int32_t need = llama_tokenize(vocab, text.c_str(), (int32_t)text.size(), nullptr, 0, add_bos, true);
-    if(need == INT32_MIN) throw std::runtime_error("tokenize: overflow or error");
-    if(need < 0) need = -need;
-    std::vector<llama_token> tokens(static_cast<size_t>(need));
-    int32_t n = llama_tokenize(vocab, text.c_str(), (int32_t)text.size(), tokens.data(), (int32_t)tokens.size(), add_bos, true);
-    if(n < 0) throw std::runtime_error("tokenize 失败");
-    tokens.resize((size_t)n);
-    return tokens;
+
+// 分词
+std::vector<llama_token> LlamaModelBase::tok(const std::string &s) const {
+    int n = -llama_tokenize(voc_, s.c_str(), (int32_t)s.size(), NULL, 0, true, true);
+    if (n <= 0) return {};
+    std::vector<llama_token> out((size_t)n);
+    if (llama_tokenize(voc_, s.c_str(), (int32_t)s.size(), out.data(), n, true, true) < 0)
+        throw std::runtime_error("分词失败");
+    return out;
 }

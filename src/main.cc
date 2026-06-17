@@ -1,52 +1,34 @@
 #include "config.h"
 #include "mragapp.h"
-
-#include <cstring>
+#include "llama.h"
 #include <iostream>
 
-static void llama_null_log(enum ggml_log_level, const char*, void*) {}
+// 屏蔽llama日志
+static void muteLog(enum ggml_log_level, const char *, void *) {}
 
-static void print_usage(const char* prog)
-{
-    std::cerr << "用法:\n"
-              << "  " << prog << " --ingest <小说TXT路径> <输出数据库路径>\n"
-              << "  " << prog << " --chat <数据库路径>\n";
+// 打印用法
+static void usage(const char *p) {
+    std::cerr << "用法:\n  " << p << " --ingest <txt> <db>\n  " << p << " --chat <db>\n";
 }
 
-int main(int argc, char** argv)
-{
-    llama_log_set(llama_null_log, nullptr);
-
-    if (argc < 2) {
-        print_usage(argv[0]);
-        return 1;
-    }
-
-    AppConfig config = AppConfig::load("config.json");
-
+// 程序入口
+int main(int argc, char **argv) {
+    llama_log_set(muteLog, nullptr);
+    if (argc < 2) { usage(argv[0]); return 1; }
+    const std::string cfg_file = "config.json";
+    AppConfig cfg = AppConfig::load(cfg_file);
     try {
-        MragApp app(config);
-
-        if (std::strcmp(argv[1], "--ingest") == 0) {
-            if (argc < 4) {
-                print_usage(argv[0]);
-                return 1;
-            }
+        MragApp app(cfg, cfg_file);
+        std::string mode = argv[1];
+        if (mode == "--ingest") {
+            if (argc != 4) { usage(argv[0]); return 1; }
             app.buildKnowledgeBase(argv[2], argv[3]);
-        } else if (std::strcmp(argv[1], "--chat") == 0) {
-            if (argc < 3) {
-                print_usage(argv[0]);
-                return 1;
-            }
+        } else if (mode == "--chat") {
+            if (argc != 3) { usage(argv[0]); return 1; }
             app.chatLoop(argv[2]);
-        } else {
-            print_usage(argv[0]);
-            return 1;
-        }
-    } catch (const std::exception& e) {
-        std::cerr << "错误: " << e.what() << std::endl;
-        return 1;
+        } else { usage(argv[0]); return 1; }
+    } catch (std::exception &e) {
+        std::cerr << "出错:" << e.what() << "\n"; return 1;
     }
-
     return 0;
 }

@@ -4,27 +4,25 @@
 #include "document.h"
 #include "embeddingengine.h"
 #include "generationengine.h"
-#include "llamamodel.h"
 #include "vectorDatabase.h"
+#include "llama.h"
+#include <string>
 
-class MragApp
-{
-    // 保证 llama 后端在所有模型之前初始化、最后释放
-    struct BackendGuard
-    {
-        BackendGuard();
-        ~BackendGuard();
-    };
-
-    BackendGuard guard_;
-    AppConfig config_;
-    LlamaModelBase emb_model_;
-    LlamaModelBase gen_model_;
-    EmbeddingEngine emb_engine_;
-    GenerationEngine gen_engine_;
-
+class MragApp {
 public:
-    explicit MragApp(const AppConfig& config);
-    void buildKnowledgeBase(const std::string& txt, const std::string& db);
-    void chatLoop(const std::string& db);
+    MragApp(AppConfig cfg, std::string cfg_path);
+    void buildKnowledgeBase(const std::string &txt, const std::string &db);
+    void chatLoop(const std::string &db);
+
+private:
+    struct BackendGuard {
+        BackendGuard() { llama_backend_init(); }
+        ~BackendGuard() { llama_backend_free(); }
+    };
+    BackendGuard guard_;
+    AppConfig cfg_;
+    std::string cfg_path_;
+    EmbeddingEngine emb_;
+    GenerationEngine gen_;
+    static void showHits(const std::vector<RankHit> &hits);
 };

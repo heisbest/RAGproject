@@ -1,77 +1,65 @@
 #include "mragapp.h"
-
-#include "llama.h"
+#include <iomanip>
 #include <iostream>
-#include <stdexcept>
+#include <set>
 
-MragApp::BackendGuard::BackendGuard()
-{
-    llama_backend_init();
-    ggml_backend_load_all();
-}
+// 构造
+MragApp::MragApp(AppConfig cfg, std::string cfg_path)
+    : cfg_(std::move(cfg)), cfg_path_(std::move(cfg_path)), emb_(cfg_), gen_(cfg_) {}
 
-MragApp::BackendGuard::~BackendGuard()
-{
-    llama_backend_free();
-}
-
-MragApp::MragApp(const AppConfig& config)
-    : config_(config),
-      emb_model_(config.emb_model_path, config.emb_n_ctx, 4),
-      gen_model_(config.gen_model_path, config.gen_n_ctx, 4),
-      emb_engine_(emb_model_),
-      gen_engine_(gen_model_)
-{
-}
-
-// 切分文档、逐块嵌入并持久化向量数据库
-void MragApp::buildKnowledgeBase(const std::string& txt, const std::string& db)
-{
-    DocumentProcessor processor(config_);
-    auto chunks = processor.processNovel(txt);
-    if (chunks.empty()) {
-        throw std::runtime_error("文档切分结果为空: " + txt);
+// 打印出处
+void MragApp::showHits(const std::vector<RankHit> &hits) {
+    if (hits.empty()) { std::cout << "（没检索到相关片段）\n"; return; }
+    std::cout << "--- 检索出处 ---\n";
+    std::set<std::string> seen;
+    for (size_t i = 0; i < hits.size(); ++i) {
+        std::cout << "[" << (i+1) << "] " << hits[i].chunk.metadata
+                  << "  相似度:" << std::fixed << std::setprecision(3) << hits[i].score << "\n";
+        seen.insert(hits[i].chunk.metadata);
     }
+    std::cout << "涉及章节: ";
+    bool first = true;
+    for (auto &c : seen) {
+        if (!first) std::cout << "、";
+        std::cout << c; first = false;
+    }
+    std::cout << "\n--- 回答 ---\n";
+}
 
+// 建库
+void MragApp::buildKnowledgeBase(const std::string &txt, const std::string &db) {
+    DocumentProcessor dp(cfg_);
+    std::vector<Chunk> list = dp.processNovel(txt);
+    std::cout << "切了 " << list.size() << " 块，开始embed\n";
     VectorDatabase vdb;
-    for (size_t i = 0; i < chunks.size(); ++i) {
-        std::cout << "嵌入进度: " << (i + 1) << "/" << chunks.size() << std::endl;
-        chunks[i].embedding = emb_engine_.generateEmbedding(chunks[i].text);
-        vdb.addChunk(chunks[i]);
+    for (size_t i = 0; i < list.size(); ++i) {
+        list[i].embedding = emb_.embed(list[i].text);
+        vdb.insert(list[i]);
+        if ((i+1) % 10 == 0 || i+1 == list.size())
+            std::cout << "进度 " << (i+1) << "/" << list.size() << "\n";
     }
-
-    vdb.saveToDisk(db);
-    std::cout << "知识库已保存至: " << db << "（共 " << chunks.size() << " 个片段）" << std::endl;
+    if (!vdb.saveToDisk(db)) throw std::runtime_error("存盘失败:" + db);
+    std::cout << "库写到 " << db << "\n";
 }
 
-// 加载数据库并进入多轮问答循环
-void MragApp::chatLoop(const std::string& db)
-{
+// 问答循环
+void MragApp::chatLoop(const std::string &db) {
     VectorDatabase vdb;
-    if (!vdb.loadFromDisk(db)) {
-        throw std::runtime_error("无法加载数据库: " + db);
-    }
-
-    std::cout << "RAG 问答已启动，输入 quit 或 exit 退出" << std::endl;
+    if (!vdb.loadFromDisk(db)) throw std::runtime_error("读库失败:" + db);
+    std::cout << "库里有 " << vdb.size() << " 块。改config.json可热更参数。空行退出\n";
+    std::string q;
     while (true) {
-        std::cout << "> " << std::flush;
-        std::string query;
-        if (!std::getline(std::cin, query)) {
-            break;
-        }
-        if (query.empty()) {
+        std::cout << "\n问> ";
+        if (!std::getline(std::cin, q) || q.empty()) break;
+        AppConfig::reloadHot(cfg_path_, cfg_);
+        gen_.applyHot(cfg_);
+        auto qv = emb_.embed(q);
+        auto hits = vdb.search(qv, cfg_.top_k, cfg_.min_score);
+        showHits(hits);
+        if (hits.empty()) {
+            std::cout << "根据当前片段无法得出答案（检索分数过低，可调低 retrieval.min_score 或增大 top_k）\n";
             continue;
         }
-        if (query == "quit" || query == "exit") {
-            break;
-        }
-
-        auto query_emb = emb_engine_.generateEmbedding(query);
-        auto results = vdb.search(query_emb, static_cast<size_t>(config_.top_k));
-        if (results.empty()) {
-            std::cout << "（未检索到相关片段）" << std::endl;
-        }
-        gen_engine_.generateStream(query, results);
-        std::cout << std::endl;
+        gen_.gen(q, hits);
     }
 }

@@ -1,342 +1,97 @@
 #include "document.h"
-#include <regex>
 #include <fstream>
+#include <regex>
 #include <stdexcept>
-#ifdef _WIN32
-#include <windows.h>
-#endif
-#include <iostream>
-#include <algorithm>
-#include <cctype>
-//函数零：定义构造函数
-DocumentProcessor::DocumentProcessor(const AppConfig& config): config_(config)
-{
-}
-//函数一：判断是不是标题
-bool DocumentProcessor::isChapterTitle(const std::string& line) const
-{
-    static const std::regex pattern(R"(^\s*第[一二三四五六七八九十百千万零〇两0-9]+[章节回卷篇部集].*)");
-    return std::regex_search(line, pattern);
-}
-//函数二：找到下一个编码边界防止切断字符
-size_t DocumentProcessor::nextUtf8Boundary(const std::string& text,size_t targetpos) const
-{
-    if(targetpos==0)
-    {
-        return 0;
-    }
-    if(targetpos>=text.size()){
-        return text.size()-1;
-    }
-    while(targetpos>0 && (static_cast<unsigned char>(text[targetpos]) & 0xC0) == 0x80)
-    {
-        targetpos--;
-    }
-    return targetpos;
-}
-//函数三：寻找上一个编码边界在后续overlap中使用，防止切断字符
-size_t DocumentProcessor::prevUtf8Boundary(const std::string& text,size_t targetpos) const
-{
-    if(targetpos>=text.size())
-    {
-        targetpos=text.size()-1;
-    }
-    while(targetpos<text.size() && (static_cast<unsigned char>(text[targetpos]) & 0xC0) == 0x80)
-    {
-        targetpos++;
-    }
-    return targetpos;
-}
-//函数四：去掉讨厌的换行符
-std::string DocumentProcessor::normalizeLine(const std::string& line) const
-{
-    std::string result = line;
 
-    if (!result.empty() &&
-        result.back() == '\r')
-    {
-        result.pop_back();
-    }
-    return result;
-}
-//函数五：寻找最佳切分点
-size_t DocumentProcessor::findSentenceBoundary(const std::string& text,size_t pos) const
-{
-    if(pos >= text.size())
-    {
-        return text.size();
-    }
-    const size_t search_window = 100;
-    size_t start = (pos > search_window)? pos - search_window: 0;
-    const std::vector<std::string> marks ={"。","！","？",".","!","?"};
-    size_t best = std::string::npos;
-    std::string best_mark;
-    for(const auto& mark : marks)
-    {
-        size_t p = text.rfind(mark, pos);
-        if(p != std::string::npos && p >= start && (best == std::string::npos || p > best))
-        {
-            best = p;
-            best_mark = mark;
-        }
-    }
-    if(best != std::string::npos)
-    {
-        return best + best_mark.size();
-    }
-    size_t forward_end = std::min(text.size(), pos + search_window);
-    size_t best_fwd = std::string::npos;
-    std::string best_fwd_mark;
-    for(const auto& mark : marks)
-    {
-        size_t p = text.find(mark, pos);
-        if(p != std::string::npos && p < forward_end && (best_fwd == std::string::npos || p < best_fwd))
-        {
-            best_fwd = p;
-            best_fwd_mark = mark;
-        }
-    }
-    if(best_fwd != std::string::npos)
-    {
-        return best_fwd + best_fwd_mark.size();
-    }
-    while(pos > 0 && (static_cast<unsigned char>(text[pos]) & 0xC0) == 0x80)
-    {
-        pos--;
-    }
-    return pos;
-}
-//函数六：核心函数，处理小说文本，返回切好的chunk
-std::vector<Chunk> DocumentProcessor::processNovel(const std::string& filepath)
-{
-    std::ifstream in(filepath);
-    std::vector<Chunk> chunks;
-    std::string line;
-    std::string current_chapter="unknown";
-    std::string buffer;
-    size_t chunk_id=0;;
-    if(!in)
-    {
-        throw std::runtime_error("无法打开这个文件: " + filepath);
-    }
-    while(std::getline(in,line))
-    {
-        line=normalizeLine(line);
-        if(isChapterTitle(line))
-        {
-            current_chapter=line;
-            continue;
-        }
-        if(line.empty())
-        {
-            continue;
-        }
-        buffer+=line+"\n";
-        while(buffer.size()>=config_.chunk_size)
-        {
-            const std::vector<std::string> puncts = {"。","！","？",".","!","?"};
-            size_t trim_start = 0;
-            while(trim_start < buffer.size())
-            {
-                if(std::isspace(static_cast<unsigned char>(buffer[trim_start])))
-                {
-                    trim_start++;
-                    continue;
-                }
-                bool is_punct = false;
-                for(const auto &p : puncts)
-                {
-                    if(buffer.compare(trim_start, p.size(), p) == 0)
-                    {
-                        is_punct = true;
-                        trim_start += p.size();
-                        break;
-                    }
-                }
-                if(!is_punct)
-                {
-                    break;
-                }
-            }
-            if(trim_start > 0)
-            {
-                buffer = buffer.substr(trim_start);
-            }
-            size_t split_pos=findSentenceBoundary(buffer,config_.chunk_size);
-            if(split_pos==0)
-            {
-                break;
-            }
-            std::string chunk_text=buffer.substr(0,split_pos);
-            std::replace(chunk_text.begin(), chunk_text.end(), '\n', ' ');
-            while(!chunk_text.empty() && std::isspace(static_cast<unsigned char>(chunk_text.back())))
-            {
-                chunk_text.pop_back();
-            }
-            const std::vector<std::string> marks = {"。","！","？",".","!","?"};
-            auto ends_with_punct = [&](const std::string& text)->bool{
-                if(text.empty())
-                {
-                    return false;
-                }
-                char last = text.back();
-                if(last == '.' || last == '!' || last == '?')
-                {
-                    return true;
-                }
-                if(text.size() >= 3)
-                {
-                    std::string tail = text.substr(text.size() - 3);
-                    return tail == "。" || tail == "！" || tail == "？";
-                }
-                return false;
-            };
-            if(!ends_with_punct(chunk_text))
-            {
-                size_t extend_pos = std::string::npos;
-                for(const auto &p: marks)
-                {
-                    size_t ppos = buffer.find(p, split_pos);
-                    if(ppos!=std::string::npos && (extend_pos==std::string::npos || ppos < extend_pos))
-                    {
-                        extend_pos = ppos + p.size();
-                    }
-                }
-                if(extend_pos!=std::string::npos)
-                {
-                    split_pos = extend_pos;
-                    chunk_text = buffer.substr(0,split_pos);
-                    std::replace(chunk_text.begin(), chunk_text.end(), '\n', ' ');
-                    while(!chunk_text.empty() && std::isspace(static_cast<unsigned char>(chunk_text.back())))
-                    {
-                        chunk_text.pop_back();
-                    }
-                }
-            }
-            Chunk chunk;
-            chunk.id=chunk_id++;
-            chunk.text=chunk_text;
-            chunk.metadata=current_chapter;
-            chunks.push_back(std::move(chunk));
-                size_t overlap_begin=(split_pos>config_.overlap_size)?split_pos-config_.overlap_size:0;
-                size_t adjusted = std::string::npos;
-                size_t backward_limit = (split_pos > (config_.overlap_size + 200)) ? split_pos - (config_.overlap_size + 200) : 0;
-                for(const auto &p: puncts)
-                {
-                    if(split_pos==0) continue;
-                    size_t search_pos = (split_pos>0)?split_pos-1:std::string::npos;
-                    size_t ppos = buffer.rfind(p, search_pos);
-                    if(ppos!=std::string::npos && ppos >= backward_limit)
-                    {
-                        adjusted = ppos + p.size();
-                        break;
-                    }
-                }
-                if(adjusted==std::string::npos)
-                {
-                    for(const auto &p: puncts)
-                    {
-                        size_t ppos = buffer.find(p, overlap_begin);
-                        if(ppos!=std::string::npos && ppos < split_pos)
-                        {
-                            adjusted = ppos + p.size();
-                            break;
-                        }
-                    }
-                }
-                if(adjusted==std::string::npos)
-                {
-                    if(split_pos>0)
-                    {
-                        size_t nl = buffer.rfind('\n', split_pos-1);
-                        if(nl!=std::string::npos && nl >= backward_limit)
-                        {
-                            adjusted = nl + 1;
-                        }
-                    }
-                }
-                if(adjusted==std::string::npos)
-                {
-                    size_t nl = buffer.find('\n', overlap_begin);
-                    if(nl!=std::string::npos && nl < split_pos)
-                    {
-                        adjusted = nl + 1;
-                    }
-                }
-                if(adjusted!=std::string::npos && adjusted < split_pos)
-                {
-                    overlap_begin = adjusted;
-                }
-                overlap_begin=nextUtf8Boundary(buffer,overlap_begin);
-                buffer=buffer.substr(overlap_begin);
-            if(chunk_text.empty()){
-                break;
-            }
-        }
-    }
-    if(!buffer.empty())
-    {
-        const std::vector<std::string> puncts = {"。","！","？",".","!","?"};
-        size_t trim_start = 0;
-        while(trim_start < buffer.size())
-        {
-            if(std::isspace(static_cast<unsigned char>(buffer[trim_start])))
-            {
-                trim_start++;
-                continue;
-            }
-            bool is_punct = false;
-            for(const auto &p : puncts)
-            {
-                if(buffer.compare(trim_start, p.size(), p) == 0)
-                {
-                    is_punct = true;
-                    trim_start += p.size();
-                    break;
-                }
-            }
-            if(!is_punct)
-            {
-                break;
-            }
-        }
-        if(trim_start > 0)
-        {
-            buffer = buffer.substr(trim_start);
-        }
-        std::string chunk_text = buffer;
-        std::replace(chunk_text.begin(), chunk_text.end(), '\n', ' ');
-        while(!chunk_text.empty() && std::isspace(static_cast<unsigned char>(chunk_text.back())))
-        {
-            chunk_text.pop_back();
-        }
-        Chunk chunk;
-        chunk.id=chunk_id++;
-        chunk.text=chunk_text;
-        chunk.metadata=current_chapter;
-        chunks.push_back(std::move(chunk));
-    }
-    return chunks;
-}
-// int main()
-// {
-// #ifdef _WIN32
-//     SetConsoleOutputCP(CP_UTF8);
-//     SetConsoleCP(CP_UTF8);
-// #endif
-//     std::cout << "你好世界" << std::endl;
-//     AppConfig config;
-//     DocumentProcessor processor(config);
+// 构造
+DocumentProcessor::DocumentProcessor(const AppConfig &cfg) : sz_(cfg.chunk_sz), ov_(cfg.overlap) {}
 
-//     auto chunks = processor.processNovel("king3.txt");
+// 向后找边界
+size_t DocumentProcessor::nextUtf8(const std::string &t, size_t p) {
+    if (p >= t.size()) return t.size();
+    while (p < t.size() && ((unsigned char)t[p] & 0xC0) == 0x80) ++p;
+    return p;
+}
 
-//     for (const auto& chunk : chunks)
-//     {
-//         std::cout << "ID: " << chunk.id << "\n";
-//         std::cout << "Chapter: " << chunk.metadata << "\n";
-//         std::cout << chunk.text << "\n";
-//         std::cout << "------------------\n";
-//     }
+// 向前找边界
+size_t DocumentProcessor::prevUtf8(const std::string &t, size_t p) {
+    if (p == 0) return 0;
+    --p;
+    while (p > 0 && ((unsigned char)t[p] & 0xC0) == 0x80) --p;
+    return p;
+}
 
-//     return 0;
-// }
+// 找句末
+size_t DocumentProcessor::sentEnd(const std::string &t, size_t a, size_t b) {
+    for (size_t i = a; i < b && i < t.size();) {
+        unsigned char c = (unsigned char)t[i];
+        if (c == '\n') return i + 1;
+        if (i+2 < t.size()) {
+            unsigned char c1 = (unsigned char)t[i+1], c2 = (unsigned char)t[i+2];
+            if (c == 0xE3 && c1 == 0x80 && (c2 == 0x82 || c2 == 0x81)) return i + 3;
+            if (c == 0xEF && c1 == 0xBC && (c2 == 0x81 || c2 == 0x9F)) return i + 3;
+        }
+        if ((c & 0x80) == 0) ++i;
+        else if ((c & 0xE0) == 0xC0) i += 2;
+        else if ((c & 0xF0) == 0xE0) i += 3;
+        else if ((c & 0xF8) == 0xF0) i += 4;
+        else ++i;
+    }
+    return b;
+}
+
+// 切分文本
+std::vector<Chunk> DocumentProcessor::cut(const std::string &t, const std::string &meta) {
+    std::vector<Chunk> out;
+    if (t.empty()) return out;
+    size_t pos = 0;
+    std::string pre;
+    while (pos < t.size()) {
+        size_t end = pos + (size_t)sz_;
+        if (end >= t.size()) end = t.size();
+        else {
+            end = nextUtf8(t, end);
+            size_t bd = sentEnd(t, pos, end);
+            if (bd > pos && bd <= t.size()) end = bd;
+        }
+        std::string piece = pre + t.substr(pos, end - pos);
+        if (!piece.empty()) {
+            Chunk c; c.id = nid_++; c.text = std::move(piece); c.metadata = meta;
+            out.push_back(std::move(c));
+        }
+        if (end >= t.size()) break;
+        pre.clear();
+        if (ov_ > 0) {
+            size_t st = prevUtf8(t, end > (size_t)ov_ ? end - (size_t)ov_ : 0);
+            pre = t.substr(st, end - st);
+        }
+        pos = end;
+    }
+    return out;
+}
+
+// 读小说切章
+std::vector<Chunk> DocumentProcessor::processNovel(const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("打不开:" + path);
+    static const std::regex chap(R"(^(第.*[章节回卷]|Chapter\s+\d+))");
+    std::vector<Chunk> all;
+    std::string line, chap_name = "序章", buf;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (std::regex_search(line, chap)) {
+            if (!buf.empty()) {
+                auto p = cut(buf, chap_name);
+                all.insert(all.end(), std::make_move_iterator(p.begin()), std::make_move_iterator(p.end()));
+                buf.clear();
+            }
+            chap_name = line;
+        }
+        if (!line.empty()) { buf += line; buf += '\n'; }
+    }
+    if (!buf.empty()) {
+        auto p = cut(buf, chap_name);
+        all.insert(all.end(), std::make_move_iterator(p.begin()), std::make_move_iterator(p.end()));
+    }
+    return all;
+}

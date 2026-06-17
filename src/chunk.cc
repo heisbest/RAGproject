@@ -1,46 +1,48 @@
 #include "chunk.h"
-//从文件中搞到一个chunk
-void Chunk::serialize(std::ofstream& out) const
-{
-    if(!out){throw std::runtime_error("serialize failed");}
-    out.write(reinterpret_cast<const char*>(&id),sizeof(id));
-    uint64_t text_len=text.size();
-    out.write(reinterpret_cast<const char*>(&text_len),sizeof(text_len));
-    out.write(text.data(),text_len);
-    uint64_t meta_len=metadata.size();
-    out.write(reinterpret_cast<const char*>(&meta_len),sizeof(meta_len));
-    out.write(metadata.data(),meta_len);
-    uint64_t dim=embedding.size();
-    out.write(reinterpret_cast<const char*>(&dim),sizeof(dim));
-    out.write(reinterpret_cast<const char*>(embedding.data()),dim * sizeof(float));
+#include <stdexcept>
+
+namespace {
+// 写字符串
+void wrStr(std::ofstream &o, const std::string &s) {
+    uint64_t n = s.size();
+    o.write((char*)&n, 8);
+    if (n) o.write(s.data(), (std::streamsize)n);
 }
-//读一个二进制文件并返回chunk，搞一些错误处理
-Chunk Chunk::deserialize(std::ifstream& in)
-{
-    if(!in){throw std::runtime_error("deserialize failed");}
+// 读字符串
+std::string rdStr(std::ifstream &i) {
+    uint64_t n = 0;
+    i.read((char*)&n, 8);
+    if (!i) throw std::runtime_error("读串长失败");
+    std::string s(n, '\0');
+    if (n) { i.read(s.data(), (std::streamsize)n); if (!i) throw std::runtime_error("读串体失败"); }
+    return s;
+}
+}
+
+// 序列化
+void Chunk::serialize(std::ofstream &out) const {
+    out.write((char*)&id, 8);
+    wrStr(out, text);
+    wrStr(out, metadata);
+    uint64_t dim = embedding.size();
+    out.write((char*)&dim, 8);
+    if (dim) out.write((char*)embedding.data(), (std::streamsize)(dim * 4));
+}
+
+// 反序列化
+Chunk Chunk::deserialize(std::ifstream &in) {
     Chunk c;
-    in.read(reinterpret_cast<char*>(&c.id),sizeof(c.id));
-    if(!in){throw std::runtime_error("id is wrong");}
-    uint64_t text_len;
-    in.read(reinterpret_cast<char*>(&text_len),sizeof(text_len));
-    if(!in){throw std::runtime_error("failed to read text length");}
-    if(text_len>1e9){throw std::runtime_error("text length too large,are you kidding me?");}
-    c.text.resize(text_len);
-    in.read(c.text.data(),text_len);
-    if(!in){throw std::runtime_error("failed to read text");}
-    uint64_t meta_len;
-    in.read(reinterpret_cast<char*>(&meta_len),sizeof(meta_len));
-    if(!in){throw std::runtime_error("failed to read metadata length");}
-    if(meta_len>1e9){throw std::runtime_error("metadata length too large,are you kidding me?");}
-    c.metadata.resize(meta_len);
-    in.read(c.metadata.data(),meta_len);
-    if(!in){throw std::runtime_error("failed to read metadata");}
-    uint64_t dim;
-    in.read(reinterpret_cast<char*>(&dim),sizeof(dim));
-    if(!in){throw std::runtime_error("failed to read embedding dimension");}
-    if(dim>1e9){throw std::runtime_error("embedding dimension too large,are you kidding me?");}
+    in.read((char*)&c.id, 8);
+    if (!in) throw std::runtime_error("读id失败");
+    c.text = rdStr(in);
+    c.metadata = rdStr(in);
+    uint64_t dim = 0;
+    in.read((char*)&dim, 8);
+    if (!in) throw std::runtime_error("读dim失败");
     c.embedding.resize(dim);
-    in.read(reinterpret_cast<char*>(c.embedding.data()),dim * sizeof(float));
-    if(!in){throw std::runtime_error("failed to read embedding");}
+    if (dim) {
+        in.read((char*)c.embedding.data(), (std::streamsize)(dim * 4));
+        if (!in) throw std::runtime_error("读vec失败");
+    }
     return c;
 }
